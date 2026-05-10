@@ -1,0 +1,760 @@
+--// ╔══════════════════════════════════════════╗
+--// ║         🪶 FEATHER HUB - RAYFIELD        ║
+--// ║    Auto Seller | Player | Inventory      ║
+--// ╚══════════════════════════════════════════╝
+
+--=====================
+-- SERVICES & MODULES
+--=====================
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid")
+
+-- Safely require the Save module early so all tabs can use it
+local SaveModule
+pcall(function()
+    SaveModule = require(ReplicatedStorage:WaitForChild("Library"):WaitForChild("Client"):WaitForChild("Save"))
+end)
+
+--=====================
+-- LOAD RAYFIELD (Safely)
+--=====================
+local Rayfield
+local success, err = pcall(function()
+    Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+end)
+
+if not success or not Rayfield then
+    warn("[Feather Hub] Failed to load Rayfield: " .. tostring(err))
+    return -- Stop the script if the UI library fails to load
+end
+
+--=====================
+-- CREATE WINDOW
+--=====================
+local Window = Rayfield:CreateWindow({
+    Name = "🪶 Feather Hub",
+    LoadingTitle = "Feather Hub",
+    LoadingSubtitle = "by Feather",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "FeatherHubConfigs",
+        FileName = "FeatherHub"
+    },
+    Discord = {
+        Enabled = false,
+    },
+    KeySystem = false,
+})
+
+--=====================
+-- TABS
+--=====================
+local SellerTab = Window:CreateTab("🛒 Seller", 4483345998)
+local PlayerTab = Window:CreateTab("👤 Player", 4483345998)
+local WebhookTab = Window:CreateTab("🔔 Webhook", 4483345998)
+local HugeTab = Window:CreateTab("🐾 Huge Pets", 4483345998)
+
+--=====================
+-- SELLER CONFIG STATE
+--=====================
+local CONFIG = {
+    ItemName = "Huge Hot Cocoa Cow",
+    Price = 25000000,
+    InventoryCheckDelay = 10,
+    WebhookURL = "",
+    WebhookInterval = 1800, -- 30 minutes in seconds
+}
+
+local isRunning = false
+local itemsListed = 0
+local infJumpEnabled = false
+local webhookEnabled = false
+local antiAfkEnabled = false
+local hoverboardSpamEnabled = false
+
+--=====================
+-- UPTIME TRACKING
+--=====================
+local scriptStartTime = tick()
+
+local function formatUptime()
+    local elapsed = tick() - scriptStartTime
+    local hours = math.floor(elapsed / 3600)
+    local minutes = math.floor((elapsed % 3600) / 60)
+    local seconds = math.floor(elapsed % 60)
+    return string.format("%02dh %02dm %02ds", hours, minutes, seconds)
+end
+
+--=====================
+-- SELLER TAB ELEMENTS
+--=====================
+
+-- Inventory Counter Paragraph
+local invCounter = SellerTab:CreateParagraph({
+    Title = "Inventory Count",
+    Content = "Loading..."
+})
+
+-- Configuration Inputs
+SellerTab:CreateInput({
+    Name = "Item Name",
+    PlaceholderText = "Enter item name...",
+    RemoveTextAfterFocusLost = false,
+    Flag = "ItemName",
+    Callback = function(value)
+        CONFIG.ItemName = value
+    end,
+})
+
+SellerTab:CreateInput({
+    Name = "Price (Diamonds)",
+    PlaceholderText = "Enter price...",
+    RemoveTextAfterFocusLost = false,
+    Flag = "ItemPrice",
+    Callback = function(value)
+        local num = tonumber(value)
+        if num then
+            CONFIG.Price = num
+        end
+    end,
+})
+
+SellerTab:CreateInput({
+    Name = "Inventory Check Delay (sec)",
+    PlaceholderText = "Enter delay...",
+    RemoveTextAfterFocusLost = false,
+    Flag = "CheckDelay",
+    Callback = function(value)
+        local num = tonumber(value)
+        if num then
+            CONFIG.InventoryCheckDelay = num
+        end
+    end,
+})
+
+-- Start Button
+SellerTab:CreateButton({
+    Name = "▶ Start Selling",
+    Callback = function()
+        isRunning = true
+        itemsListed = 0
+        Rayfield:Notify({
+            Title = "Feather Hub",
+            Content = "Started selling " .. CONFIG.ItemName,
+            Duration = 3,
+            Image = 4483345998,
+        })
+        task.spawn(sellLoop)
+    end,
+})
+
+-- Stop Button
+SellerTab:CreateButton({
+    Name = "⏹ Stop Selling",
+    Callback = function()
+        isRunning = false
+        Rayfield:Notify({
+            Title = "Feather Hub",
+            Content = "Stopped selling.",
+            Duration = 3,
+            Image = 4483345998,
+        })
+    end,
+})
+
+--=====================
+-- PLAYER TAB ELEMENTS
+--=====================
+
+-- Uptime Display
+local uptimeParagraph = PlayerTab:CreateParagraph({
+    Title = "⏱ Script Uptime",
+    Content = "00h 00m 00s"
+})
+
+-- Player Count Display
+local playerCountParagraph = PlayerTab:CreateParagraph({
+    Title = "👥 Player Count",
+    Content = "Players: " .. #Players:GetPlayers()
+})
+
+-- Anti AFK Toggle
+PlayerTab:CreateToggle({
+    Name = "Anti AFK",
+    CurrentValue = false,
+    Flag = "AntiAFK",
+    Callback = function(value)
+        antiAfkEnabled = value
+        if value then
+            Rayfield:Notify({
+                Title = "Anti AFK",
+                Content = "Enabled! You won't be kicked for idling.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        else
+            Rayfield:Notify({
+                Title = "Anti AFK",
+                Content = "Disabled.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        end
+    end,
+})
+
+-- Anti AFK Logic
+player.Idled:Connect(function()
+    if antiAfkEnabled then
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end
+end)
+
+-- Hoverboard Spam Toggle
+PlayerTab:CreateToggle({
+    Name = "Hoverboard Spam",
+    CurrentValue = false,
+    Flag = "HoverboardSpam",
+    Callback = function(value)
+        hoverboardSpamEnabled = value
+        if value then
+            Rayfield:Notify({
+                Title = "Hoverboard Spam",
+                Content = "Enabled! Spamming Q...",
+                Duration = 3,
+                Image = 4483345998,
+            })
+            task.spawn(function()
+                while hoverboardSpamEnabled do
+                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Q, false, game)
+                    task.wait()
+                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Q, false, game)
+                    task.wait(0.1)
+                end
+            end)
+        else
+            Rayfield:Notify({
+                Title = "Hoverboard Spam",
+                Content = "Disabled.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        end
+    end,
+})
+
+-- Infinite Jump Toggle
+PlayerTab:CreateToggle({
+    Name = "Infinite Jump",
+    CurrentValue = false,
+    Flag = "InfiniteJump",
+    Callback = function(value)
+        infJumpEnabled = value
+        if value then
+            Rayfield:Notify({
+                Title = "Infinite Jump",
+                Content = "Enabled! Press space repeatedly to fly.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        else
+            Rayfield:Notify({
+                Title = "Infinite Jump",
+                Content = "Disabled.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        end
+    end,
+})
+
+-- Infinite Jump Logic
+game:GetService("UserInputService").JumpRequest:Connect(function()
+    if infJumpEnabled then
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end
+end)
+
+-- ESP Setup
+local espEnabled = false
+local espObjects = {}
+
+local function clearESP()
+    for p, obj in pairs(espObjects) do
+        if obj then
+            obj:Destroy()
+        end
+    end
+    espObjects = {}
+end
+
+local function createESP(targetPlayer)
+    if targetPlayer == player then return end
+    if espObjects[targetPlayer] then return end
+    
+    local char = targetPlayer.Character
+    if not char then return end
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "FeatherESP"
+    highlight.FillColor = Color3.fromRGB(255, 255, 255)
+    highlight.OutlineColor = Color3.fromRGB(0, 0, 0)
+    highlight.FillTransparency = 0.5
+    highlight.OutlineTransparency = 0
+    highlight.Adornee = char
+    highlight.Parent = char
+
+    espObjects[targetPlayer] = highlight
+end
+
+local function updateESP()
+    if not espEnabled then return end
+    
+    for _, p in pairs(Players:GetPlayers()) do
+        if p ~= player then
+            if p.Character and not espObjects[p] then
+                createESP(p)
+            elseif not p.Character and espObjects[p] then
+                espObjects[p]:Destroy()
+                espObjects[p] = nil
+            end
+        end
+    end
+end
+
+PlayerTab:CreateToggle({
+    Name = "Player ESP",
+    CurrentValue = false,
+    Flag = "PlayerESP",
+    Callback = function(value)
+        espEnabled = value
+        
+        if not espEnabled then
+            clearESP()
+            return
+        end
+
+        -- Create ESP for existing players
+        for _, p in pairs(Players:GetPlayers()) do
+            if p ~= player and p.Character then
+                createESP(p)
+            end
+        end
+    end,
+})
+
+-- ESP Listener Loop
+RunService.RenderStepped:Connect(updateESP)
+
+-- Clean up ESP when players leave
+Players.PlayerRemoving:Connect(function(p)
+    if espObjects[p] then
+        espObjects[p]:Destroy()
+        espObjects[p] = nil
+    end
+end)
+
+-- Handle new players joining
+Players.PlayerAdded:Connect(function(p)
+    p.CharacterAdded:Connect(function()
+        if espEnabled then
+            task.wait(0.1)
+            createESP(p)
+        end
+    end)
+end)
+
+-- Keep character reference updated
+player.CharacterAdded:Connect(function(char)
+    character = char
+    humanoid = char:WaitForChild("Humanoid")
+end)
+
+--=====================
+-- WEBHOOK TAB ELEMENTS
+--=====================
+
+WebhookTab:CreateInput({
+    Name = "Discord Webhook URL",
+    PlaceholderText = "https://discord.com/api/webhooks/...",
+    RemoveTextAfterFocusLost = false,
+    Flag = "WebhookURL",
+    Callback = function(value)
+        CONFIG.WebhookURL = value
+    end,
+})
+
+WebhookTab:CreateInput({
+    Name = "Update Interval (seconds)",
+    PlaceholderText = "1800 (30 minutes)",
+    RemoveTextAfterFocusLost = false,
+    Flag = "WebhookInterval",
+    Callback = function(value)
+        local num = tonumber(value)
+        if num and num >= 60 then
+            CONFIG.WebhookInterval = num
+        else
+            Rayfield:Notify({
+                Title = "Webhook",
+                Content = "Interval must be at least 60 seconds!",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        end
+    end,
+})
+
+WebhookTab:CreateToggle({
+    Name = "Enable Webhook Updates",
+    CurrentValue = false,
+    Flag = "WebhookEnabled",
+    Callback = function(value)
+        webhookEnabled = value
+        if value then
+            Rayfield:Notify({
+                Title = "Webhook",
+                Content = "Automatic updates enabled!",
+                Duration = 3,
+                Image = 4483345998,
+            })
+            task.spawn(webhookLoop)
+        else
+            Rayfield:Notify({
+                Title = "Webhook",
+                Content = "Automatic updates disabled.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        end
+    end,
+})
+
+WebhookTab:CreateButton({
+    Name = "🧪 Test Webhook",
+    Callback = function()
+        sendWebhook(true)
+    end,
+})
+
+--=====================
+-- HUGE PETS TAB ELEMENTS
+--=====================
+local hugeButtons = {}
+
+-- Function to safely remove previously generated buttons
+local function clearHugeButtons()
+    for _, btn in ipairs(hugeButtons) do
+        pcall(function() btn:Destroy() end)
+    end
+    hugeButtons = {}
+end
+
+HugeTab:CreateButton({
+    Name = "🔍 Scan Huge Pets",
+    Callback = function()
+        if not SaveModule then
+            Rayfield:Notify({
+                Title = "Error",
+                Content = "Save module not loaded.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+            return
+        end
+        
+        -- Remove old buttons before scanning
+        clearHugeButtons()
+        
+        local success, data = pcall(function()
+            return SaveModule.Get()
+        end)
+        
+        if not success or not data or not data.Inventory then
+            Rayfield:Notify({
+                Title = "Error",
+                Content = "Failed to read inventory.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+            return
+        end
+        
+        -- Count occurrences of each Huge pet
+        local hugeCounts = {}
+        for _, items in pairs(data.Inventory) do
+            if type(items) == "table" then
+                for uid, itemData in pairs(items) do
+                    if type(itemData) == "table" and itemData.id then
+                        if string.sub(itemData.id, 1, 4) == "Huge" then
+                            hugeCounts[itemData.id] = (hugeCounts[itemData.id] or 0) + 1
+                        end
+                    end
+                end
+            end
+        end
+        
+        local totalCount = 0
+        for _, count in pairs(hugeCounts) do
+            totalCount = totalCount + count
+        end
+        
+        if totalCount == 0 then
+            Rayfield:Notify({
+                Title = "Huge Pets",
+                Content = "No Huge pets found in inventory.",
+                Duration = 3,
+                Image = 4483345998,
+            })
+        else
+            Rayfield:Notify({
+                Title = "Huge Pets",
+                Content = "Found " .. totalCount .. " Huge pets! Generating buttons...",
+                Duration = 3,
+                Image = 4483345998,
+            })
+            
+            -- Create a separate button for each unique Huge pet
+            for petName, count in pairs(hugeCounts) do
+                local displayName = petName
+                if count > 1 then
+                    displayName = petName .. " x" .. count
+                end
+                
+                local btn = HugeTab:CreateButton({
+                    Name = "📋 " .. displayName,
+                    Callback = function()
+                        -- Copy just the pet name to clipboard
+                        pcall(function()
+                            if setclipboard then
+                                setclipboard(petName)
+                            elseif toclipboard then
+                                toclipboard(petName)
+                            elseif writeclipboard then
+                                writeclipboard(petName)
+                            end
+                        end)
+                        Rayfield:Notify({
+                            Title = "Copied!",
+                            Content = petName .. " copied to clipboard.",
+                            Duration = 2,
+                            Image = 4483345998,
+                        })
+                    end
+                })
+                table.insert(hugeButtons, btn)
+            end
+        end
+    end,
+})
+
+--=====================
+-- AUTO SELLER LOGIC
+--=====================
+local Network = ReplicatedStorage:WaitForChild("Network")
+local createListing = Network:WaitForChild("Booths_CreateListing")
+
+local function safeWait(seconds)
+    local start = tick()
+    while tick() - start < seconds and isRunning do
+        task.wait()
+    end
+end
+
+local function getItemUIDs(itemName)
+    if not SaveModule then return {} end
+    
+    local success, data = pcall(function()
+        return SaveModule.Get()
+    end)
+    
+    if not success or not data or not data.Inventory then 
+        return {} 
+    end
+    
+    local uids = {}
+    for _, items in pairs(data.Inventory) do
+        if type(items) == "table" then
+            for uid, itemData in pairs(items) do
+                if type(itemData) == "table" and itemData.id == itemName then
+                    table.insert(uids, uid)
+                end
+            end
+        end
+    end
+    return uids
+end
+
+local function listItem(uid, price)
+    local success, result = pcall(function()
+        return createListing:InvokeServer(uid, price, 1)
+    end)
+    
+    if success then
+        itemsListed = itemsListed + 1
+        return true
+    else
+        warn("[Feather Hub] Failed to list " .. tostring(uid) .. ": " .. tostring(result))
+        return false
+    end
+end
+
+function sellLoop()
+    while isRunning do
+        local uids = getItemUIDs(CONFIG.ItemName)
+
+        if #uids == 0 then
+            safeWait(CONFIG.InventoryCheckDelay)
+        else
+            for i, uid in ipairs(uids) do
+                if not isRunning then break end
+                listItem(uid, CONFIG.Price)
+                safeWait(1)
+            end
+        end
+    end
+end
+
+--=====================
+-- WEBHOOK LOGIC
+--=====================
+function sendWebhook(isTest)
+    if CONFIG.WebhookURL == "" or not CONFIG.WebhookURL:match("discord.com/api/webhooks") then
+        Rayfield:Notify({
+            Title = "Webhook Error",
+            Content = "Invalid webhook URL!",
+            Duration = 5,
+            Image = 4483345998,
+        })
+        return
+    end
+    
+    local uids = getItemUIDs(CONFIG.ItemName)
+    local itemCount = #uids
+    
+    local embed = {
+        ["embeds"] = {{
+            ["title"] = isTest and "🧪 Webhook Test" or "📊 Inventory Update",
+            ["description"] = string.format("**Item:** %s\n**Count:** %d\n**Uptime:** %s\n**Players:** %d", 
+                CONFIG.ItemName, itemCount, formatUptime(), #Players:GetPlayers()),
+            ["color"] = isTest and 16776960 or 5814783,
+            ["timestamp"] = os.date("!%Y-%m-%dT%H:%M:%S"),
+            ["footer"] = {
+                ["text"] = "Feather Hub | " .. player.Name
+            }
+        }}
+    }
+    
+    local success, response = pcall(function()
+        return request({
+            Url = CONFIG.WebhookURL,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json"
+            },
+            Body = HttpService:JSONEncode(embed)
+        })
+    end)
+    
+    if success then
+        Rayfield:Notify({
+            Title = "Webhook",
+            Content = isTest and "Test sent successfully!" or "Update sent!",
+            Duration = 3,
+            Image = 4483345998,
+        })
+    else
+        Rayfield:Notify({
+            Title = "Webhook Error",
+            Content = "Failed to send. Check console.",
+            Duration = 5,
+            Image = 4483345998,
+        })
+        warn("[Feather Hub] Webhook error: " .. tostring(response))
+    end
+end
+
+function webhookLoop()
+    while webhookEnabled do
+        sendWebhook(false)
+        task.wait(CONFIG.WebhookInterval)
+    end
+end
+
+--=====================
+-- UPTIME UPDATE LOOP
+--=====================
+task.spawn(function()
+    while task.wait(1) do
+        uptimeParagraph:Set({
+            Title = "⏱ Script Uptime",
+            Content = formatUptime()
+        })
+    end
+end)
+
+--=====================
+-- PLAYER COUNT UPDATE
+--=====================
+local function updatePlayerCount()
+    playerCountParagraph:Set({
+        Title = "👥 Player Count",
+        Content = "Players: " .. #Players:GetPlayers()
+    })
+end
+
+Players.PlayerAdded:Connect(function(p)
+    updatePlayerCount()
+    -- ESP handler for new players (moved from below)
+    p.CharacterAdded:Connect(function()
+        if espEnabled then
+            task.wait(0.1)
+            createESP(p)
+        end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(p)
+    updatePlayerCount()
+    if espObjects[p] then
+        espObjects[p]:Destroy()
+        espObjects[p] = nil
+    end
+end)
+
+--=====================
+-- INVENTORY COUNTER LOOP
+--=====================
+task.spawn(function()
+    while task.wait(3) do
+        local uids = getItemUIDs(CONFIG.ItemName)
+        invCounter:Set({
+            Title = "Inventory Count",
+            Content = "You have " .. #uids .. "x " .. CONFIG.ItemName
+        })
+    end
+end)
+
+--=====================
+-- FINAL NOTIFICATION
+--=====================
+Rayfield:Notify({
+    Title = "Feather Hub",
+    Content = "Loaded successfully!",
+    Duration = 5,
+    Image = 4483345998,
+})
+
+print("[Feather Hub] ✅ Loaded with Rayfield successfully.")
